@@ -1,6 +1,6 @@
 # NetBox DNS Transfer
 
-NetBox DNS Transfer pulls each configured NetBox DNS zone over TCP AXFR every hour. Release **0.2.0** targets NetBox 4.7, NetBox DNS 1.7.4 through 1.7.x, and Python 3.12 or later. Use the Python version supported by your NetBox installation.
+NetBox DNS Transfer pulls each configured NetBox DNS zone over TCP AXFR every hour. Release **0.2.1** targets NetBox 4.7, NetBox DNS 1.7.4 through 1.7.x, and Python 3.12 or later. Use the Python version supported by your NetBox installation.
 
 ## Deploy
 
@@ -35,7 +35,7 @@ Set `vrf_id` in a zone's entry under `servers` to select the IPAM routing table.
 PLUGINS_CONFIG["netbox_dns_transfer"]["servers"]["42"] = {"vrf_id": 7}
 ```
 
-If a zone already has a `host` or `port` override, add `vrf_id` to that same dictionary. Once any zone specifies `vrf_id`, a zone without a VRF assignment uses Global and address matching is scoped to the destination routing table. An explicit `None` selects Global. Restart the worker and run a dry run after changing the mapping. Existing entries in Global are not relocated. Prefix membership does not select a VRF or change the host mask used for new addresses.
+If a zone already has a `host` or `port` override, add `vrf_id` to that same dictionary. Once any zone specifies `vrf_id`, a zone without a VRF assignment uses Global and address matching is scoped to the destination routing table. An explicit `None` selects Global. Restart the worker and run a dry run after changing the mapping. Handle any existing Global entries separately. Prefix lookup uses the destination routing table.
 
 ### NetBox Docker
 
@@ -46,7 +46,7 @@ If a zone already has a `host` or `port` override, add `vrf_id` to that same dic
 ```yaml
 services:
   netbox:
-    image: local/netbox-dns-transfer:0.2.0
+    image: local/netbox-dns-transfer:0.2.1
     pull_policy: never
     build:
       context: ./plugins/netbox-dns-transfer
@@ -54,7 +54,7 @@ services:
       args:
         NETBOX_IMAGE: docker.io/netboxcommunity/netbox:v4.7-5.1.2
   netbox-worker:
-    image: local/netbox-dns-transfer:0.2.0
+    image: local/netbox-dns-transfer:0.2.1
     pull_policy: never
 ```
 
@@ -76,9 +76,9 @@ Running the dry run in the worker container tests DNS and AXFR from that contain
 
 ### Debian virtual environment
 
-These steps use an archive or Git installation under `/opt/netbox` with the default systemd services. Adjust paths or service names to match your installation. Copy the release source to a stable directory outside the NetBox checkout, such as `/opt/netbox-plugins/netbox-dns-transfer-0.2.0`, so it remains available during NetBox upgrades.
+These steps use an archive or Git installation under `/opt/netbox` with the default systemd services. Adjust paths or service names to match your installation. Copy the release source to a stable directory outside the NetBox checkout, such as `/opt/netbox-plugins/netbox-dns-transfer-0.2.1`, so it remains available during NetBox upgrades.
 
-1. Add `/opt/netbox-plugins/netbox-dns-transfer-0.2.0` on its own line in `/opt/netbox/local_requirements.txt`. Keep the other requirements.
+1. Add `/opt/netbox-plugins/netbox-dns-transfer-0.2.1` on its own line in `/opt/netbox/local_requirements.txt`. Keep the other requirements.
 2. Apply the [shared configuration](#shared-configuration) in `/opt/netbox/netbox/netbox/configuration.py`. If your services use a different configuration module, update that file.
 3. Install into the NetBox virtual environment, apply migrations, and start both services. Run management commands as the configured NetBox service account and with its environment if your services use an environment file.
 
@@ -107,6 +107,7 @@ The transfer plugin adds no schema migrations or static files. The deployment co
 ## Reconciliation
 
 - Imports A and CNAME records and their TTLs. Removes stale records with a standard DNS wire format, preserving NS, SOA, plugin-managed records, and A, AAAA, or CNAME records for nameservers. Record changes for each zone are atomic.
-- Resolves aliases through transferred zones in the same view, then uses the system resolver for targets outside those zones. A dangling or cyclic alias is imported and logged. For shared addresses, IPAM's single DNS name prefers a direct A owner, then uses alphabetical order. With no VRF options, existing rows are matched by host address across VRFs for compatibility. Existing rows retain their masks and new rows use /32 or /128 in the destination routing table.
+- Resolves aliases through transferred zones in the same view, then uses the system resolver for targets outside those zones. A dangling or cyclic alias is imported and logged. For shared addresses, IPAM's single DNS name prefers a direct A owner, then uses alphabetical order. With no VRF options, existing rows are matched by host address across VRFs for compatibility.
+- Sets the mask on new and matched IPAM addresses to the length of the most specific containing prefix in that address's routing table. If no usable prefix exists, the address receives a /32 for IPv4 or a /128 for IPv6. A /0 prefix is excluded because NetBox requires a nonzero mask on an IP address.
 - Tags newly created IPAM addresses **DNS Transfer Created** (`dns-transfer-created`). Existing addresses keep their tags when their DNS name is updated.
 - After a complete run, deletes tagged IPAM addresses with no assignment or description whose DNS name is blank or missing from the transferred zone owners. Configured nameserver names are retained. Device and VM assignments both protect an address. An empty zone inventory, failed transfer, or failed zone reconciliation skips deletion.

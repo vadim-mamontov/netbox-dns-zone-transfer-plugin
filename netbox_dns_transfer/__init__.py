@@ -5,7 +5,7 @@ class DNSTransferConfig(PluginConfig):
     name = "netbox_dns_transfer"
     verbose_name = "NetBox DNS Transfer"
     description = "Synchronize authoritative DNS zones and IPAM"
-    version = "0.2.0"
+    version = "0.2.1"
     min_version = "4.7.0"
     default_settings = {
         "enabled": True,

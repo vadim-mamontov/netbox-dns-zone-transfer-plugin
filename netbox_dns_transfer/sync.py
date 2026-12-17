@@ -8,8 +8,9 @@ import dns.rdata
 import dns.rdataclass
 import dns.rdatatype
 from django.db import connection, transaction
+from django.db.models import Func, IntegerField
 from extras.models import Tag
-from ipam.models import IPAddress, VRF
+from ipam.models import IPAddress, Prefix, VRF
 from netbox.plugins.utils import get_plugin_config
 from netbox_dns.choices import RecordStatusChoices
 from netbox_dns.models import Record, Zone
@@ -94,6 +95,19 @@ def sync_records(zone, snapshot, incoming, nameservers):
     return created, updated, removed
 
 
+def prefix_length_for(host, vrf_id):
+    host_mask = ip_address(host).max_prefixlen
+    prefix_length = (
+        Prefix.objects.filter(vrf_id=vrf_id, prefix__net_contains_or_equals=f"{host}/{host_mask}")
+        .annotate(mask=Func("prefix", function="MASKLEN", output_field=IntegerField()))
+        .filter(mask__gt=0)
+        .order_by("-mask")
+        .values_list("mask", flat=True)
+        .first()
+    )
+    return prefix_length if prefix_length is not None else host_mask
+
+
 def sync_ipam(names_by_ip, live_names, prune, change_log, *, scope_to_vrf):
     added = changed = removed = 0
     tag = Tag.objects.filter(slug=IPAM_TAG_SLUG).first()
@@ -104,8 +118,10 @@ def sync_ipam(names_by_ip, live_names, prune, change_log, *, scope_to_vrf):
             matches = matches.filter(vrf_id=vrf_id)
         addresses = list(matches)
         if not addresses:
-            mask = ip_address(host).max_prefixlen
-            address = IPAddress(address=f"{host}/{mask}", dns_name=preferred, vrf_id=vrf_id)
+            prefix_length = prefix_length_for(host, vrf_id)
+            address = IPAddress(
+                address=f"{host}/{prefix_length}", dns_name=preferred, vrf_id=vrf_id,
+            )
             address.full_clean()
             address.save()
             if tag is None:
@@ -116,10 +132,12 @@ def sync_ipam(names_by_ip, live_names, prune, change_log, *, scope_to_vrf):
             change_log.append(f"IPAM address added: {address.address} ({address.dns_name})")
             added += 1
         for address in addresses:
-            if address.dns_name != preferred:
+            prefix_length = prefix_length_for(host, address.vrf_id)
+            if address.dns_name != preferred or address.address.prefixlen != prefix_length:
+                address.address = f"{host}/{prefix_length}"
                 address.dns_name = preferred
                 address.full_clean()
-                address.save(update_fields=("dns_name", "last_updated"))
+                address.save(update_fields=("address", "dns_name", "last_updated"))
                 changed += 1
 
     if prune and tag is not None:

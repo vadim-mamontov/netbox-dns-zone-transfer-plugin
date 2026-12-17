@@ -8,7 +8,7 @@ import dns.message
 import dns.rrset
 from django.test import TestCase
 from extras.models import Tag
-from ipam.models import IPAddress, VRF
+from ipam.models import IPAddress, Prefix, VRF
 from netbox_dns.models import NameServer, Record, View, Zone
 
 from .sync import IPAM_TAG_SLUG, synchronize
@@ -97,7 +97,7 @@ class TransferTests(TestCase):
         self.assertTrue(records.filter(name="ns", type="A").exists())
         self.assertFalse(records.filter(name="old").exists())
         self.example.refresh_from_db()
-        self.assertEqual(str(self.example.address), "192.0.2.20/24")
+        self.assertEqual(str(self.example.address), "192.0.2.20/32")
         self.assertEqual(self.example.dns_name, "www.transfer.test")
         self.assertFalse(self.example.tags.exists())
         self.assertTrue(IPAddress.objects.filter(
@@ -119,14 +119,22 @@ class TransferTests(TestCase):
 
     def test_zone_uses_configured_vrf(self):
         vrf = VRF.objects.create(name="Customer")
+        Prefix.objects.create(prefix="192.0.2.0/24", vrf=vrf)
+        Prefix.objects.create(prefix="192.0.2.16/28", vrf=vrf)
+        Prefix.objects.create(prefix="192.0.2.20/32")
+        existing = IPAddress.objects.create(
+            address="192.0.2.21/32", dns_name="new.transfer.test", vrf=vrf,
+        )
         self.transfer_settings["servers"][str(self.zone.pk)]["vrf_id"] = vrf.pk
         self.assertEqual(synchronize(self.logger), 0)
         self.example.refresh_from_db()
         self.assertEqual(self.example.dns_name, "")
         self.assertTrue(IPAddress.objects.filter(
-            address="192.0.2.20/32", dns_name="www.transfer.test", vrf=vrf,
+            address="192.0.2.20/28", dns_name="www.transfer.test", vrf=vrf,
             tags__slug=IPAM_TAG_SLUG,
         ).exists())
+        existing.refresh_from_db()
+        self.assertEqual(str(existing.address), "192.0.2.21/28")
 
     def test_dry_run_rolls_back_changes(self):
         self.assertEqual(synchronize(self.logger, dry_run=True), 0)
